@@ -95,6 +95,11 @@ python sequence_check.py data/cybersecurity_bidset.pdf  # order + numbering gaps
   flags **numbering gaps** within a discipline (advisory: it notes whether the
   index also skips the number, i.e. whether the gap is intentional).
 - **`checkset.py` + `checks.yaml`**: the same checks, **as data** — see below.
+  It also carries two guards the standalone scripts lack: **index-unreadable**
+  (no index could be parsed, so other findings can't be trusted) and
+  **low-confidence-title** (a title that is empty, reads like a dimension string
+  such as `3'-0"`, or contains an unmapped glyph, flagged for a human to eyeball
+  rather than silently reported).
 
 Every command also takes **`--json`** to emit the findings as machine-readable
 JSON, and the two checks **exit non-zero on discrepancies**, so a set can gate
@@ -111,7 +116,8 @@ python cross_check.py data/academy_bidset.pdf --json > findings.json  # exit 1: 
 [`checks.yaml`](checks.yaml) defines the whole check set declaratively: each
 check names a primitive type from [`checkset.py`](checkset.py)'s small
 vocabulary (`set_difference`, `field_mismatch`, `duplicate_key`,
-`order_inversion`, `run_gaps`, `unreadable_page`), plus parameters, a severity,
+`order_inversion`, `run_gaps`, `unreadable_page`, `empty_index`,
+`flagged_extraction`), plus parameters, a severity,
 and a message template. The engine interprets the file; it has no per-check
 logic of its own.
 
@@ -150,7 +156,7 @@ Why this shape:
   90°-rotated titles, 2- vs. 3-column indexes, sheet-number patterns. The firm is
   **auto-detected** from the architect's name stamped on the sheets. Adding a new
   firm is one `Profile` entry.
-- **Caching** (`extract.py`) keys on the PDF's size + mtime, so the slow extraction
+- **Caching** (`extract.py`) keys on the PDF's size + mtime + a cache-format version (so a SheetCheck upgrade never trusts stale rows), so the slow extraction
   happens once.
 
 ---
@@ -162,7 +168,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest
 ```
 
-**45 tests, ~0.3 s.** They run against tiny PDFs generated on the fly with reportlab
+**65 tests, ~0.3 s**, also run on every push by GitHub Actions (`.github/workflows/tests.yml`). They run against tiny PDFs generated on the fly with reportlab
 (no 40 MB downloads), and cover both templates end-to-end: number-vs-`CD`
 disambiguation, horizontal and rotated title reading, 2- and 3-column index parsing,
 profile detection, and every check's logic. Including:
@@ -185,7 +191,10 @@ Reported honestly rather than hidden:
 - **Profiles are per-firm.** Two templates are supported today; a third firm needs a
   new `Profile` (and, if its title block is exotic, a new title reader). The
   architecture is built for this: the firm-specific logic is isolated in one file.
-- The sheet index is assumed to be on page 2 (configurable per profile).
+- The sheet index is expected on the profile's page (2 for both templates). If
+  that page yields no entries, the first 8 pages are scanned and the one with the
+  most entries is used. If none yields any, the report says **index unreadable**
+  and fails, instead of reporting every sheet as unindexed.
 
 ---
 
@@ -223,8 +232,6 @@ A few decisions that shaped the code, and why:
 - **A third firm, and a calibration harness.** Adding profiles by hand-measuring a
   title block doesn't scale. The next step is a small tool that samples a set and
   proposes a profile (title size/orientation, index columns) for review.
-- **Confidence scores.** Flag low-confidence extractions (like the two rotated
-  academy titles) for human review instead of silently reporting them.
 - **Cross-check beyond the index.** Compare sheet references, revision clouds, and
   issue dates against the project manual, the next tier of real QA/QC.
 
@@ -239,5 +246,6 @@ sequence_check.py   page order + numbering gaps
 checks.yaml         the check set, as data (severities, params, firm overrides)
 checkset.py         engine that interprets checks.yaml
 demo.py             download both sets, run everything
+.github/workflows/  CI: pytest on every push
 tests/              pytest suite + fixture generator
 ```

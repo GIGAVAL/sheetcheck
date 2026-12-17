@@ -29,7 +29,7 @@ from rich.console import Console
 
 from extract import extract_sheets
 from profiles import detect_profile
-from cross_check import parse_sheet_index, reconcile_cover
+from cross_check import locate_index, reconcile_cover
 
 console = Console(highlight=False)
 
@@ -39,7 +39,7 @@ def _load(pdf_path):
     block_rows = [(s["page"], s["number"], s["title"]) for s in extract_sheets(pdf_path)]
     with pdfplumber.open(pdf_path) as pdf:
         profile = detect_profile(pdf)
-        index_entries = parse_sheet_index(pdf.pages[profile.index_page - 1], profile)
+        _, index_entries = locate_index(pdf, profile)
     # Fill the cover so page 1 participates in the order check.
     index = dict(index_entries)
     missing = [n for n in index if n not in {b[1] for b in block_rows}]

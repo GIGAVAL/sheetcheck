@@ -74,6 +74,35 @@ def parse_sheet_index(page, profile):
     return entries
 
 
+INDEX_SEARCH_PAGES = 8   # how far into the set to look if the expected page is wrong
+
+
+def locate_index(pdf, profile, search_pages=INDEX_SEARCH_PAGES):
+    """Find the sheet index, tolerating a set that bound it on another page.
+
+    Returns (page_number_1_based, entries). The profile's expected page wins
+    whenever it yields any entries, so a set that matches its template behaves
+    exactly as before. Only when that page yields nothing are the first
+    `search_pages` pages scanned, and the page with the most entries is
+    chosen (earliest page on a tie). If no page yields entries the result is
+    (profile.index_page, []), which callers must treat as "index unreadable".
+    """
+    expected = profile.index_page
+    if 1 <= expected <= len(pdf.pages):
+        entries = parse_sheet_index(pdf.pages[expected - 1], profile)
+        if entries:
+            return expected, entries
+
+    best_page, best_entries = expected, []
+    for page_no in range(1, min(search_pages, len(pdf.pages)) + 1):
+        if page_no == expected:
+            continue
+        entries = parse_sheet_index(pdf.pages[page_no - 1], profile)
+        if len(entries) > len(best_entries):
+            best_page, best_entries = page_no, entries
+    return best_page, best_entries
+
+
 def normalize(title):
     """Loosen a title for comparison: upper-case, collapse whitespace."""
     return " ".join(title.upper().split())
@@ -165,7 +194,11 @@ def analyze_rows(profile_name, index_page, index, block_rows):
                        for num, pages in duplicates.items()],
         "unreadable_pages": unreadable,
     }
-    result["clean"] = not (result["missing"] or result["extra"]
+    # With no readable index every sheet would be reported EXTRA, which looks
+    # like a real finding but is really a tool blind spot; say so explicitly.
+    result["index_unreadable"] = not index
+    result["clean"] = not (result["index_unreadable"]
+                           or result["missing"] or result["extra"]
                            or result["title_mismatches"] or result["duplicates"]
                            or result["unreadable_pages"])
     return result
@@ -176,14 +209,17 @@ def analyze(pdf_path):
     block_rows = [(s["page"], s["number"], s["title"]) for s in extract_sheets(pdf_path)]
     with pdfplumber.open(pdf_path) as pdf:
         profile = detect_profile(pdf)
-        index = dict(parse_sheet_index(pdf.pages[profile.index_page - 1], profile))
-    return analyze_rows(profile.name, profile.index_page, index, block_rows)
+        index_page_no, entries = locate_index(pdf, profile)
+    return analyze_rows(profile.name, index_page_no, dict(entries), block_rows)
 
 
 def print_report(res):
     console.print("=" * 70)
     console.print(f"[bold]SHEET INDEX CROSS-CHECK[/]   [dim]\\[{escape(res['profile'])} template][/]")
     console.print("=" * 70)
+    if res["index_unreadable"]:
+        console.print("[bold red]\\[!] INDEX UNREADABLE[/] — no sheet index could be parsed from the "
+                      "first pages, so the findings below cannot be trusted.")
     console.print(f"Index (page {res['index_page']}) lists {res['index_count']} sheets.")
     console.print(f"Title blocks matched {res['matched']} sheets across {res['pages']} pages.")
     console.print()
