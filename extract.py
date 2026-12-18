@@ -12,11 +12,13 @@ only the first run pays that cost.
 
 Public API:
     extract_title_block(page, profile) -> (sheet_number, sheet_title)
-    extract_sheets(pdf_path)           -> [{"page", "number", "title"}, ...]
+    title_flags(title)                 -> [confidence flag, ...]
+    extract_sheets(pdf_path)           -> [{"page", "number", "title", "flags"}, ...]
 """
 
 import json
 import os
+import re
 
 import pdfplumber
 from rich.console import Console
@@ -108,6 +110,35 @@ def _title_rotated(page, profile):
     return "".join(c["text"] for c in title_chars).strip()
 
 
+# --- confidence flags ------------------------------------------------------
+# Extraction is best-effort. Rather than silently reporting a doubtful title,
+# each title is screened with a few cheap, explainable rules; a flagged title
+# is surfaced by the `low-confidence-title` check for a human to eyeball.
+# Every rule is a pure function of the title string, so each is provable by
+# example and none can flag a title that merely "looks unusual".
+
+FLAG_EMPTY = "empty-title"          # a sheet number was read but no title text
+FLAG_DIMENSION = "dimension-like"   # reads like a dimension string (3'-0", 12")
+FLAG_GLYPH = "unmapped-glyph"       # pdfplumber's (cid:N) or U+FFFD placeholder
+
+_DIMENSION_RE = re.compile(r"""\d+\s*(?:'|"|\u2019|\u201d)|\d+\s*-\s*\d+\s*(?:'|")""")
+
+
+def title_flags(title):
+    """Return the list of confidence flags raised by one extracted title.
+
+    Empty list = nothing suspicious. An empty title raises only FLAG_EMPTY.
+    """
+    if not title.strip():
+        return [FLAG_EMPTY]
+    flags = []
+    if _DIMENSION_RE.search(title):
+        flags.append(FLAG_DIMENSION)
+    if "(cid:" in title or "\ufffd" in title:
+        flags.append(FLAG_GLYPH)
+    return flags
+
+
 def extract_title_block(page, profile):
     """Return (sheet_number, sheet_title) for one page, best-effort."""
     words = page.extract_words(extra_attrs=["size"])
@@ -125,15 +156,21 @@ def _cache_path(pdf_path):
     return pdf_path + ".sheetcache.json"
 
 
+# Bump when the extraction logic or the cached row shape changes, so stale
+# caches from an older SheetCheck are re-extracted instead of trusted.
+CACHE_VERSION = 2
+
+
 def _fingerprint(pdf_path):
     st = os.stat(pdf_path)
-    return {"size": st.st_size, "mtime": int(st.st_mtime)}
+    return {"size": st.st_size, "mtime": int(st.st_mtime), "version": CACHE_VERSION}
 
 
 def extract_sheets(pdf_path, use_cache=True):
     """Extract every page's sheet number + title, using a disk cache.
 
-    Returns a list of {"page": 1-based int, "number": str, "title": str}.
+    Returns a list of {"page": 1-based int, "number": str, "title": str,
+    "flags": [str]} — flags are low-confidence markers (see title_flags).
     """
     cache_file = _cache_path(pdf_path)
     fp = _fingerprint(pdf_path)
@@ -167,7 +204,8 @@ def extract_sheets(pdf_path, use_cache=True):
                 f"first run; cached afterward)[/]", total=n)
             for i, page in enumerate(pdf.pages, start=1):
                 number, title = extract_title_block(page, profile)
-                sheets.append({"page": i, "number": number, "title": title})
+                sheets.append({"page": i, "number": number, "title": title,
+                               "flags": title_flags(title) if number else []})
                 progress.advance(task)
 
     if use_cache:

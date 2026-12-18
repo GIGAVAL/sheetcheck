@@ -156,7 +156,7 @@ checks:
     severity: note
     message: "{missing_number} skipped{qualifier}."
 firms:
-  "Volume-by-Volume Firm":
+  "Grimm & Parker":
     missing-sheet: {severity: note}
     numbering-gap: {enabled: false}
 """
@@ -169,7 +169,7 @@ def test_firm_override_regrades_and_silences_without_code():
     assert [c["id"] for c in base] == ["missing-sheet", "numbering-gap"]
     assert base[0]["severity"] == "error"
 
-    firm = build_checkset(data, firm="Volume-by-Volume Firm")
+    firm = build_checkset(data, firm="Grimm & Parker")
     assert [c["id"] for c in firm] == ["missing-sheet"]          # gap check silenced
     assert firm[0]["severity"] == "note"                         # error re-graded
 
@@ -219,6 +219,51 @@ def test_shipped_checks_yaml_is_valid_and_complete():
     """The repo's checks.yaml resolves cleanly and covers every finding the
     reference checks can raise."""
     ids = {c["id"] for c in CHECKS}
-    assert ids == {"missing-sheet", "extra-sheet", "title-mismatch",
-                   "duplicate-number", "page-order", "numbering-gap",
-                   "unreadable-page"}
+    assert ids == {"index-unreadable", "missing-sheet", "extra-sheet",
+                   "title-mismatch", "duplicate-number", "page-order",
+                   "numbering-gap", "low-confidence-title", "unreadable-page"}
+
+
+# --- guard + confidence checks, override validation -------------------------
+
+def test_empty_index_raises_one_error_and_only_then():
+    empty = {"block_rows": [(1, "A1.1", "PLAN")], "index_entries": []}
+    found = findings_for("index-unreadable", facts=empty)
+    assert len(found) == 1 and found[0]["severity"] == "error"
+    assert findings_for("index-unreadable") == []        # FACTS has an index
+
+
+def test_low_confidence_title_reports_flagged_sheets_only():
+    facts = {"block_rows": [(1, "A1.1", "PLAN"), (2, "A5.5", "ENLARGED 3'-0\" PLAN"),
+                            (3, "", "")],
+             "index_entries": [("A1.1", "PLAN"), ("A5.5", "ENLARGED PLAN")],
+             "flags": {1: [], 2: ["dimension-like"], 3: ["empty-title"]}}
+    found = findings_for("low-confidence-title", facts=facts)
+    assert [f["evidence"]["page"] for f in found] == [2]   # unnumbered page 3 is unreadable-page's job
+    assert "dimension-like" in found[0]["message"]
+    assert found[0]["severity"] == "warning"
+
+
+def test_low_confidence_flag_filter_param():
+    facts = {"block_rows": [(1, "A1.1", "X")], "index_entries": [("A1.1", "X")],
+             "flags": {1: ["empty-title"]}}
+    checks = [{"id": "c", "type": "flagged_extraction", "severity": "note",
+               "params": {"flags": ["dimension-like"]}, "message": "{number}"}]
+    assert run_checkset(checks, facts)["findings"] == []
+
+
+def test_override_for_unknown_check_or_firm_fails_loudly():
+    base = {"checks": [{"id": "dup", "label": "x", "type": "duplicate_key",
+                        "severity": "error", "message": "{number}"}]}
+    with pytest.raises(ValueError, match="unknown check 'dupp'"):
+        build_checkset({**base, "firms": {"SmithGroup": {"dupp": {"severity": "note"}}}})
+    with pytest.raises(ValueError, match="unknown firm 'Smithgroup'"):
+        build_checkset({**base, "firms": {"Smithgroup": {"dup": {"severity": "note"}}}})
+
+
+def test_message_template_typo_names_the_missing_field():
+    checks = [{"id": "dup", "type": "duplicate_key", "severity": "error",
+               "params": {}, "message": "{numbr} appears on {pages}"}]
+    with pytest.raises(ValueError, match="numbr"):
+        run_checkset(checks, {"block_rows": [(1, "A", ""), (2, "A", "")],
+                              "index_entries": [("A", "")]})

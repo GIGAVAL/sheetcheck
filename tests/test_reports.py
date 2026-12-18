@@ -87,3 +87,16 @@ def test_sequence_advisory_only_gaps_still_pass():
 def test_sequence_findings_are_json_serializable():
     res = sequence_analyze("TestFirm", [(1, "A1.1", "x")], [("A1.1", "x")])
     assert json.loads(json.dumps(res))["clean"] is True
+
+
+def test_unreadable_index_is_not_reported_as_a_clean_or_ordinary_failure():
+    """With no index, every sheet is 'extra' - a blind spot, not a finding -
+    so the report must say the index was unreadable and never pass."""
+    res = cross_analyze("SmithGroup", 2, {}, [(1, "A1.1", "PLAN")])
+    assert res["index_unreadable"] is True
+    assert res["clean"] is False
+
+
+def test_readable_index_is_not_flagged_unreadable():
+    res = cross_analyze("SmithGroup", 2, {"A1.1": "PLAN"}, [(1, "A1.1", "PLAN")])
+    assert res["index_unreadable"] is False and res["clean"] is True

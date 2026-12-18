@@ -12,6 +12,14 @@
 version: 1
 
 checks:
+  # Guard: if the index could not be read, every sheet would also show up as
+  # "not in the index" — a tool blind spot masquerading as findings.
+  - id: index-unreadable
+    label: No sheet index could be read
+    type: empty_index
+    severity: error
+    message: "no sheet index could be parsed from the first pages; the other findings cannot be trusted."
+
   - id: missing-sheet
     label: Indexed sheet absent from the set
     type: set_difference
@@ -52,6 +60,12 @@ checks:
     params: {escalate_if_in_index: error}   # a gap the index does NOT share is only a note
     severity: note
     message: "{missing_number} is skipped in the run {present_run}{qualifier}."
+
+  - id: low-confidence-title
+    label: Title extracted with low confidence
+    type: flagged_extraction
+    severity: warning
+    message: "{number} (page {page}): title {sheet_title!r} looks unreliable ({flags}); check it by eye."
 
   - id: unreadable-page
     label: Page with no readable sheet number

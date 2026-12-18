@@ -39,8 +39,8 @@ from rich.markup import escape
 from rich.table import Table
 
 from extract import extract_sheets
-from profiles import detect_profile
-from cross_check import parse_sheet_index, reconcile_cover
+from profiles import PROFILES, detect_profile
+from cross_check import locate_index, reconcile_cover
 from sequence_check import order_inversions, numbering_gaps
 
 console = Console(highlight=False)
@@ -59,7 +59,8 @@ NORMALIZERS = {
 # --- the primitive vocabulary -----------------------------------------------
 # Each primitive is a pure function (params, facts) -> list of evidence dicts.
 # facts = {"index_entries": ordered [(number, title)],
-#          "block_rows":    [(page, number, title)] in page order}
+#          "block_rows":    [(page, number, title)] in page order,
+#          "flags":         {page: [low-confidence flags]}   (optional)}
 # A primitive may set "_severity" in an evidence dict to re-grade one finding
 # (e.g. a numbering gap the index does not share stays advisory).
 
@@ -136,7 +137,31 @@ def _unreadable_page(params, facts):
     return [{"page": pg} for pg, num, _ in facts["block_rows"] if not num]
 
 
+def _empty_index(params, facts):
+    """Guard: no readable sheet index means every other finding is suspect."""
+    return [{}] if not facts["index_entries"] else []
+
+
+def _flagged_extraction(params, facts):
+    """Sheets whose title tripped a low-confidence rule (see extract.title_flags).
+
+    params.flags (optional) restricts which flags count; default is all.
+    """
+    wanted = set(params.get("flags") or [])
+    findings = []
+    for pg, num, title in facts["block_rows"]:
+        flags = (facts.get("flags") or {}).get(pg, [])
+        if wanted:
+            flags = [f for f in flags if f in wanted]
+        if num and flags:
+            findings.append({"number": num, "page": pg, "sheet_title": title,
+                             "flags": ", ".join(flags)})
+    return findings
+
+
 PRIMITIVES = {
+    "empty_index": _empty_index,
+    "flagged_extraction": _flagged_extraction,
     "set_difference": _set_difference,
     "field_mismatch": _field_mismatch,
     "duplicate_key": _duplicate_key,
@@ -161,7 +186,19 @@ def build_checkset(data, firm=None):
     Validates against the primitive vocabulary so a typo in the YAML fails
     loudly, at load time.
     """
-    overrides = (data.get("firms") or {}).get(firm) or {}
+    firms = data.get("firms") or {}
+    known_ids = {e["id"] for e in data["checks"]}
+    known_firms = {p.name for p in PROFILES}
+    for firm_name, firm_overrides in firms.items():
+        if firm_name not in known_firms:
+            raise ValueError(
+                f"firms: unknown firm {firm_name!r} "
+                f"(known templates: {', '.join(sorted(known_firms))})")
+        for check_id in firm_overrides or {}:
+            if check_id not in known_ids:
+                raise ValueError(
+                    f"firms[{firm_name!r}]: override for unknown check {check_id!r}")
+    overrides = firms.get(firm) or {}
     checks = []
     for entry in data["checks"]:
         check = {**entry, "params": dict(entry.get("params") or {})}
@@ -194,10 +231,16 @@ def run_checkset(checks, facts):
     for check in checks:
         for evidence in PRIMITIVES[check["type"]](check["params"], facts):
             severity = evidence.pop("_severity", check["severity"])
+            try:
+                message = check["message"].format(**evidence)
+            except (KeyError, IndexError) as exc:
+                raise ValueError(
+                    f"check {check['id']!r}: message uses {exc} but its "
+                    f"evidence only has: {', '.join(sorted(evidence))}") from exc
             findings.append({
                 "check": check["id"],
                 "severity": severity,
-                "message": check["message"].format(**evidence),
+                "message": message,
                 "evidence": evidence,
             })
     counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
@@ -206,10 +249,12 @@ def run_checkset(checks, facts):
 
 def analyze(pdf_path, checks_path=DEFAULT_CHECKS_FILE):
     """Extract one PDF and run the (firm-resolved) check set over it."""
-    block_rows = [(s["page"], s["number"], s["title"]) for s in extract_sheets(pdf_path)]
+    sheets = extract_sheets(pdf_path)
+    block_rows = [(s["page"], s["number"], s["title"]) for s in sheets]
+    flags = {s["page"]: s.get("flags", []) for s in sheets}
     with pdfplumber.open(pdf_path) as pdf:
         profile = detect_profile(pdf)
-        index_entries = parse_sheet_index(pdf.pages[profile.index_page - 1], profile)
+        _, index_entries = locate_index(pdf, profile)
     # Fill the graphics-only cover before checking, as the other checks do.
     index = dict(index_entries)
     missing = [n for n in index if n not in {b[1] for b in block_rows}]
@@ -217,7 +262,7 @@ def analyze(pdf_path, checks_path=DEFAULT_CHECKS_FILE):
 
     checks = build_checkset(load_checks(checks_path), firm=profile.name)
     result = run_checkset(checks, {"index_entries": index_entries,
-                                   "block_rows": block_rows})
+                                   "block_rows": block_rows, "flags": flags})
     return {"check": "checkset", "checks_file": checks_path,
             "profile": profile.name, "checks_run": [c["id"] for c in checks],
             **result}
